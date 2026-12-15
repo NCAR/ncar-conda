@@ -17,7 +17,7 @@ There are two kinds of NPL releases that CSG maintains: the bi-annual production
 | `<spec dir>/versions.yml` | the lock: every package as `name=version=build` (generated, never hand-edited) |
 | `util/build_env.pbs` | batch job: create, install env vars, export lock, check MPI builds, quick tests, report |
 | `util/install_env_vars` | installs `env_vars` and its activate/deactivate scripts into an env |
-| `util/diff_versions.py` | markdown diff of two `versions.yml` files |
+| `util/diff_versions.py` | markdown diff of two `versions.yml` files; with `--spec-old/--spec-new`, release notes for users: requested packages in four tables (added, major, minor, removed) |
 | `tests/` | the test suite (see [tests/README.md](tests/README.md)) |
 
 ## Setup
@@ -176,13 +176,49 @@ multi-node MPI runs are required.
   Optionally tag a release, ex: (`git tag -a npl-dev-YYYY.MM`).
 
 ### 2. System install (csgteam)
+
+  #### Making it available as a system conda module
+
+  This allows users to activate the conda environment without providing the full path by creating the conda environment in the `/glade/u/apps/opt/miniforge/envs` path. Use the `versions.yml` to correctly reproduce the environent.
+
   Recreating exactly what was tested:
   ```bash
   conda env create -p /glade/u/apps/opt/miniforge/envs/npl-2027a -f envs/npl/npl-2027a/versions.yml
   util/install_env_vars /glade/u/apps/opt/miniforge/envs/npl-2027a envs/npl/npl-2027a/env_vars
   ```
-  Then create the JupyterHub kernel with `bin/create_conda_kernel`, and move the `npl` symlink when the
-  release becomes the default.
+
+  #### Making it available in Jupyter as a kernel
+
+  Then add the JupyterHub kernel by copying the previous release's kernel (as csgteam).
+  `bin/create_conda_kernel` is not used for this: it writes to the personal kernel directory of whoever runs it,
+  so only that user sees the kernel.
+
+  It's easiest to use the previous release as a template for the new one and then make changes to the launcher and name. This example shows moving from npl-2026b to npl-2027a but applies to any future release of NPL or NPL Dev environments where you could use old=npl-2026b and new=npl-dev-2027.01 and replace their names using the same process here:
+  ```bash
+  old=/glade/u/apps/opt/jhub-kernels/npl/npl-2026b      # previous release
+  new=/glade/u/apps/opt/jhub-kernels/npl/npl-2027a
+  
+  # use old env as the template
+  cp -rp "$old" "$new"
+
+  # update the launcher
+  sed -i 's/^npl_version=2026b$/npl_version=2027a/' "$new/launcher"
+  
+  # update the kernel name
+  sed -i 's|npl-2026b/launcher|npl-2027a/launcher|; s|"NPL 2026b"|"NPL 2027a"|' "$new/kernel.json"
+
+  # symlink to make kernel available in list for Jupyter
+  ln -s "$new" /glade/u/apps/jupyterhub/csg-managed/prod/kernels/npl-2027a
+  ```
+  The launcher activates `/glade/u/apps/opt/miniforge/envs/npl-$npl_version` and logs each kernel start to
+  `/glade/derecho/scratch/csgteam/logs/jhkernels/`. JupyterHub lists every link in `prod/kernels/`, so older
+  releases stay available unless you remove them manually. The kernel appears in a newly started JupyterHub server.
+
+  Move the `npl` symlink when the release becomes the default.
+
+  #### The npl-dev kernel
+
+  The "NPL Dev" kernel points to the npl-dev symlink which points to the most recent npl-dev-202x.x version. No additional work is needed to update the "NPL Dev" name or launcher when you update a npl-dev-202x.x environment **as long as you update the system `npl-dev` symlink in `/glade/u/apps/opt/miniforge/envs/`** to the most recent version.
 
 ### 3. Adding new packages to existing NPL (csgteam)
 Packages users ask for later are installed into the released env in place, then its YAMLs are re-exported:
