@@ -1,6 +1,6 @@
 #!/bin/bash
 #PBS -N npl-build
-#PBS -q casper
+#PBS -q casper@casper-pbs
 #PBS -l select=1:ncpus=4:mpiprocs=4:mem=32GB
 #PBS -l walltime=03:00:00
 #PBS -j oe
@@ -9,7 +9,8 @@
 #   A spec dir is envs/npl/npl-YYYY[ab]/ or envs/npl-dev/npl-dev-YYYY.MM/ and holds
 #   environment.yml + env_vars (edited by hand). See README.md, "Maintaining NPL environments".
 #
-#   Submit from the repo root on a Casper login node (relative paths are resolved from there):
+#   Submit from the repo root on a Casper or Derecho login node (relative paths are resolved from there;
+#   the queue names its server, casper@casper-pbs, so it runs on Casper either way):
 #
 #     mkdir -p /glade/derecho/scratch/$USER/npl-scratch/builds
 #     qsub -A <project> -v SPEC=envs/npl-dev/npl-dev-YYYY.MM \
