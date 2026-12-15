@@ -15,10 +15,12 @@ There are two kinds of NPL releases that CSG maintains: the bi-annual production
 | `<spec dir>/environment.yml` | requested packages (**edit this** to change the env) |
 | `<spec dir>/env_vars` | environment variables the env sets on activation (`KEY=VALUE`, edited by hand) |
 | `<spec dir>/versions.yml` | the lock: every package as `name=version=build` (generated, never hand-edited) |
+| `util/npl-env` | the maintainer's command: new spec, build, test, release notes, PR steps, npl-dev and npl links |
 | `util/build_env.pbs` | batch job: create, install env vars, export lock, check MPI builds, quick tests, report |
 | `util/install_env_vars` | installs `env_vars` and its activate/deactivate scripts into an env |
 | `util/diff_versions.py` | markdown diff of two `versions.yml` files; with `--spec-old/--spec-new`, release notes for users: requested packages in four tables (added, major, minor, removed) |
 | `tests/` | the test suite (see [tests/README.md](tests/README.md)) |
+| `README_MANUAL.md` | the same steps by hand, plus the release-only ones (release kernel, in-place installs) |
 
 ## Setup
 
@@ -29,54 +31,65 @@ There are two kinds of NPL releases that CSG maintains: the bi-annual production
 
 Build and test output goes to `/glade/derecho/scratch/$USER/npl-scratch` by default (set `OUTROOT` to change it).
 
-## Creating new environments
+## The monthly develop env
 
-### 1. **Write the spec** 
-Copy the newest spec dir of the same kind and edit it:
-   ```bash
-   mkdir envs/npl/npl-2027a
-   cp envs/npl/npl-2026b/{environment.yml,env_vars} envs/npl/npl-2027a/
-   # edit name:, python=, and packages in environment.yml; review env_vars
-   ```
-### 2. **Build it**
-   ```bash
-   mkdir -p /glade/derecho/scratch/$USER/npl-scratch/builds
-   qsub -A <project> -v SPEC=envs/npl/npl-2027a \
-        -o /glade/derecho/scratch/$USER/npl-scratch/builds/ util/build_env.pbs
-   ```
-   <details>
-   <summary>Expand for details</summary>
+`util/npl-env` works out every path from the env name. It prints its plan and changes nothing until you add
+`--yes` (local changes) or `--submit` (PBS jobs). It never commits, pushes, tags or deletes: it prints those
+commands for you. `util/npl-env --help` lists every option. [README_MANUAL.md](README_MANUAL.md) has the
+commands it runs, for doing any step by hand.
 
-   It creates `/glade/work/$USER/conda-envs/npl-2027a` and writes `versions.yml` into the spec dir (only if
-   the spec dir has none yet; otherwise the new lock stays in `.../npl-scratch/builds/npl-2027a/`).
-   The job header lists every option. Useful ones:
-   - `FROM=lock`: by default the build solves `environment.yml`, so it gets the newest conda-forge
-     packages that fit. `FROM=lock` skips the solve and installs exactly the packages and builds listed in
-     a lock file (`versions.yml`), so the result is identical to the env that lock came from. Use it to
-     rebuild an old env, or to stage a release as a copy of a tested develop month:
-     `-v SPEC=envs/npl/npl-2027a,FROM=lock,LOCK=envs/npl-dev/npl-dev-2026.12/versions.yml`.
-   - `PREFIX=<path>`: build somewhere else (the job stops if the prefix already exists).
-   - `REPORT=1`: also save the results as `.../npl-scratch/builds/npl-2027a/REPORT.md`.
+`build`, `test`, `promote` and `prune` take `--target test` (the default: your own space,
+`/glade/work/$USER/npl-env-test`) or `--target prod` (`/glade/u/apps/opt/miniforge/envs`, what users see; run as
+csgteam), and their output starts with a TARGET banner. `status`, `new`, `notes` and `pr` don't depend on the target. Try a month in test first; prod then installs the lock you committed.
 
-   </details>
+A new month, e.g. `npl-dev-2027.01`:
+```bash
+util/npl-env status                                   # what exists where: specs, envs, the npl-dev link, jobs
+git switch -c npl-dev-2027.01 origin/main
+util/npl-env new npl-dev-2027.01 --yes                # copies last month's environment.yml and env_vars
+#   edit envs/npl-dev/npl-dev-2027.01/{environment.yml,env_vars} if needed
+util/npl-env build npl-dev-2027.01 --submit           # solve, build, quick tests (batch job); writes versions.yml
+util/npl-env status                                   # build: passed / FAILED / running
+util/npl-env test npl-dev-2027.01 --submit            # full node tests against the current npl-dev
+util/npl-env pr npl-dev-2027.01                       # prints the commit, push and release-notes steps
+# after the pull request is merged, as csgteam:
+util/npl-env build npl-dev-2027.01 --target prod --submit     # installs the committed lock
+util/npl-env promote npl-dev-2027.01 --target prod --yes      # moves the npl-dev link (and so the NPL Dev kernel)
+util/npl-env prune --target prod                              # lists envs beyond the newest 3 to remove
+```
+- `new` lists any package requested in the newest release but missing from the copy, so packages CSG added to
+  the release can be carried over. `--from NAME` copies another spec dir.
+- `build` stops if the env already exists. Results are in the "=== Results" section at the end of the PBS log
+  in `/glade/derecho/scratch/$USER/npl-scratch/builds/` (prod builds: `.../npl-scratch/prod/builds/`): they must say MPI builds `ok` and tests `ok`. Look through
+  the package changes for major-version jumps.
+- `build --target prod` refuses unless `versions.yml` is committed and the spec dir has no uncommitted changes.
+- `promote` refuses unless the env is installed and its build passed, and warns if the link would move back
+  to an older month.
+- `notes NAME -o FILE` writes the release notes (requested packages added, updated and removed since the
+  previous version) as Markdown; `pr` uses it for the pull request description.
 
-### 3. **Read the results** 
-They must say MPI builds `ok` and tests `ok`. Look through the package changes for major-version jumps.
+## Releases (`npl-YYYY[ab]`)
+
+All the commands work the same for releases (`new` copies the previous release; `test` uses the current `npl`
+default as the control). `pr` adds the tag step: tag releases after the pull request merges. `promote` moves the
+`npl` default link, which is in the legacy root `/glade/u/apps/opt/conda/envs`, so in prod it points at the env by
+its full path:
+```bash
+util/npl-env promote npl-2027a --target prod --yes    # npl -> /glade/u/apps/opt/miniforge/envs/npl-2027a
+```
+When to make a release the default is CSG's decision. The kernel and in-place package additions are manual:
+see [README_MANUAL.md](README_MANUAL.md) sections 6 and 7. Releases before npl-2026b have no `env_vars`, so `new --from` needs a newer one.
 
 ## Testing
 
-Run the full suite on every node type, against the current release as the control:
+Run the full suite on every node type, against the current env as the control:
 ```bash
-# prints the plan: node types, hardware, test types
-tests/jobs/submit_node_tests.sh -A <project> <control prefix> <candidate prefix>
-
-# submits the jobs (add --show-qsub to also print the qsub commands)
-tests/jobs/submit_node_tests.sh -A <project> --submit <control prefix> <candidate prefix>   
+util/npl-env test npl-dev-2027.01                     # prints the plan: node types, hardware, test types
+util/npl-env test npl-dev-2027.01 --submit            # submits the jobs
+util/npl-env test npl-dev-2027.01 -- --hw cpu         # options after -- go to tests/jobs/submit_node_tests.sh
 ```
-
-  `<control prefix>` = the current or older environment used as baseline. Ex. `/glade/u/apps/opt/conda/envs/npl-2025b`
-
-  `<candidate prefix>` = the new test environment. Ex `/glade/work/$USER/conda-envs/npl-dev-2027.11`
+The control is the env the production `npl-dev` link points to (develop months, with either target) or the `npl` default (releases).
+To pick both envs yourself, call `tests/jobs/submit_node_tests.sh` directly ([README_MANUAL.md](README_MANUAL.md) section 3).
 
 By default that is six 2-node jobs: Casper CPU, V100, A100, H100 and Derecho CPU, A100 (GPU jobs use
 1 GPU per node). Casper CPU jobs are pinned to genoa nodes and V100 jobs
@@ -169,76 +182,21 @@ More test information is in [tests/README.md](tests/README.md): every test, how 
 out of the reports, rebuilding the reports after a failed job, login-node checks, and when the
 multi-node MPI runs are required.
 
-## Commit, install, release
+## Jupyter kernels
 
-### 1. Commit the spec changes 
-  Typically the files changed will be: (`environment.yml`, `env_vars`, `versions.yml`). Generated reports stay in scratch.
-  Optionally tag a release, ex: (`git tag -a npl-dev-YYYY.MM`).
-
-### 2. System install (csgteam)
-
-  #### Making it available as a system conda module
-
-  This allows users to activate the conda environment without providing the full path by creating the conda environment in the `/glade/u/apps/opt/miniforge/envs` path. Use the `versions.yml` to correctly reproduce the environent.
-
-  Recreating exactly what was tested:
-  ```bash
-  conda env create -p /glade/u/apps/opt/miniforge/envs/npl-2027a -f envs/npl/npl-2027a/versions.yml
-  util/install_env_vars /glade/u/apps/opt/miniforge/envs/npl-2027a envs/npl/npl-2027a/env_vars
-  ```
-
-  #### Making it available in Jupyter as a kernel
-
-  Then add the JupyterHub kernel by copying the previous release's kernel (as csgteam).
-  `bin/create_conda_kernel` is not used for this: it writes to the personal kernel directory of whoever runs it,
-  so only that user sees the kernel.
-
-  It's easiest to use the previous release as a template for the new one and then make changes to the launcher and name. This example shows moving from npl-2026b to npl-2027a but applies to any future release of NPL or NPL Dev environments where you could use old=npl-2026b and new=npl-dev-2027.01 and replace their names using the same process here:
-  ```bash
-  old=/glade/u/apps/opt/jhub-kernels/npl/npl-2026b      # previous release
-  new=/glade/u/apps/opt/jhub-kernels/npl/npl-2027a
-  
-  # use old env as the template
-  cp -rp "$old" "$new"
-
-  # update the launcher
-  sed -i 's/^npl_version=2026b$/npl_version=2027a/' "$new/launcher"
-  
-  # update the kernel name
-  sed -i 's|npl-2026b/launcher|npl-2027a/launcher|; s|"NPL 2026b"|"NPL 2027a"|' "$new/kernel.json"
-
-  # symlink to make kernel available in list for Jupyter
-  ln -s "$new" /glade/u/apps/jupyterhub/csg-managed/prod/kernels/npl-2027a
-  ```
-  The launcher activates `/glade/u/apps/opt/miniforge/envs/npl-$npl_version` and logs each kernel start to
-  `/glade/derecho/scratch/csgteam/logs/jhkernels/`. JupyterHub lists every link in `prod/kernels/`, so older
-  releases stay available unless you remove them manually. The kernel appears in a newly started JupyterHub server.
-
-  Move the `npl` symlink when the release becomes the default.
-
-  #### The npl-dev kernel
-
-  The "NPL Dev" kernel points to the npl-dev symlink which points to the most recent npl-dev-202x.x version. No additional work is needed to update the "NPL Dev" name or launcher when you update a npl-dev-202x.x environment **as long as you update the system `npl-dev` symlink in `/glade/u/apps/opt/miniforge/envs/`** to the most recent version.
-
-### 3. Adding new packages to existing NPL (csgteam)
-Packages users ask for later are installed into the released env in place, then its YAMLs are re-exported:
-```bash
-conda install -p /glade/u/apps/opt/miniforge/envs/npl-2026a --override-channels -c conda-forge <package>
-util/refresh_yaml     # interactive; on main, in sync with origin; no channels: in ~/.condarc
-```
-`refresh_yaml` checks each deployed env against its YAMLs and, when you confirm, rewrites both
-`environment.yml` and `versions.yml` from the installed env (found by name under `/glade/u/apps/opt/miniforge/envs`;
-no need to activate it). It doesn't commit: review `git diff`, then commit both. It has no `-h`; any arguments are ignored.
+JupyterHub kernels for the system envs live in `/glade/u/apps/opt/jhub-kernels/npl/` (csgteam).
+`bin/create_conda_kernel` only makes a personal kernel for whoever runs it. The "NPL Dev" kernel follows the
+`npl-dev` link, so `promote` updates it. A new release needs its own kernel: [README_MANUAL.md](README_MANUAL.md) section 6.
 
 ## Environment variables (`env_vars`)
 
-Each spec dir has an `env_vars` file (`KEY=VALUE`, one per line) with the variables the env sets on
+Each spec dir from npl-2026b and npl-dev-2026.11 on has an `env_vars` file (`KEY=VALUE`, one per line) with the variables the env sets on
 `conda activate`. `util/install_env_vars` (run by the build) copies it into `<prefix>/etc/npl/env_vars` and
 installs the activate/deactivate scripts from `util/npl-env-vars/` for bash/zsh and tcsh.
 
 | Variable | Value | Why |
 |---|---|---|
-| `UCX_TLS` | `tcp` | NPL's long-standing MPI transport setting |
+| `UCX_TLS` | `tcp` | NPL's long-standing MPI transport setting. Releases only: develop months leave it unset so UCX can use InfiniBand (see the month's `env_vars` header) |
 | `UCX_MODULES` | `^*gda*` | ucx 1.22's GPUDirect Async plugin prints `UCX ERROR cuDeviceGetCount` on every rank of a node without a GPU |
 | `HYDRA_LAUNCHER`, `HYDRA_LAUNCHER_EXEC` | `rsh`, `npl-pbs-rsh` | mpiexec starts ranks on other nodes through PBS instead of ssh, which is refused between Derecho GPU nodes; outside a PBS job it falls back to ssh |
 

@@ -35,7 +35,8 @@ env_list=$(conda env list | grep /glade/u/apps/opt/miniforge/envs)
 # Populate YAML files
 for env_type in $env_types; do
     echo "Looking for $env_type environments ..."
-    sub_list=$(awk -v et=^${env_type}- '$1 ~ et {print $1}' <<< "$env_list")
+    # TYPE- then a digit, so type npl does not also pick up npl-dev-* (or the npl-dev link)
+    sub_list=$(awk -v et="^${env_type}-[0-9]" '$1 ~ et {print $1}' <<< "$env_list")
 
     for env_name in $sub_list; do
         mkdir -p $env_type/$env_name

@@ -1,0 +1,337 @@
+#!/bin/bash
+#
+#   npl-env: build, test and install NPL envs. Monthly develop (npl-dev-YYYY.MM) and releases (npl-YYYY[ab]).
+#   It wraps util/build_env.pbs, tests/jobs/submit_node_tests.sh and util/diff_versions.py, and works out
+#   every path from the env name.
+#
+#   Usage: util/npl-env COMMAND [NAME] [options]
+#
+#     status                     lists specs, test and prod envs, symlink info, jobs
+#     new     NAME               new spec dir, copied from the previous one of either npl or npl-dev
+#     build   NAME               build + quick tests (test: solve the spec; prod: install the committed lock)
+#     test    NAME               full node tests, NAME vs the current default (npl-dev or npl)
+#     notes   NAME               release notes: requested packages vs the previous version (Markdown)
+#     pr      NAME               print the git and pull request steps
+#     promote NAME               point npl-dev (develop month) or npl (release) at NAME
+#     prune                      list develop envs beyond the newest 3 and print the rm commands
+#
+#   Options:
+#     --target test|prod  test (default): user space, /glade/work/$USER/npl-env-test (NPL_TEST_ROOT changes it)
+#                         prod: /glade/u/apps/opt/miniforge/envs, need to be csgteam
+#     --submit            build/test: submit the jobs
+#     --yes               new/promote: make the change 
+#     --from NAME         new: copy env from NAME (another npl env) instead of the default previous one
+#     --against NAME      notes: compare against NAME env instead of the previous one
+#     -o FILE             notes: write to FILE (--force overwrites an existing file)
+#     -- ARGS             test: pass ARGS to submit_node_tests.sh (e.g. -- --hw cpu --scope single)
+#   NPL_ACCOUNT sets the PBS project (default SCSG0001).
+
+set -euo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+PROD_ROOT=/glade/u/apps/opt/miniforge/envs
+TEST_ROOT=${NPL_TEST_ROOT:-/glade/work/$USER/npl-env-test}
+RELEASE_DEFAULT=/glade/u/apps/opt/conda/envs/npl          # the `npl` link (old root)
+SCRATCH_ROOT=/glade/derecho/scratch/$USER/npl-scratch
+ACCOUNT=${NPL_ACCOUNT:-SCSG0001}
+KEEP=3                                                    # develop envs kept on disk
+
+die()  { >&2 echo "Error: $*"; exit 1; }
+say()  { echo "$*"; }
+rule() { echo "------------------------------------------------------------------------"; }
+usage() { awk 'NR > 2 && /^#/ {sub(/^# ?/, ""); print; next} NR > 2 {exit}' "$0"; }
+
+# ---- arguments
+cmd=${1:-}; [[ -z $cmd || $cmd == -h || $cmd == --help ]] && { usage; exit 0; }
+shift
+name="" target=test submit=0 yes=0 from="" against="" out="" force=0 passthru=()
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --target) target=${2:?--target needs test or prod}; shift 2 ;;
+        --submit) submit=1; shift ;;
+        --yes) yes=1; shift ;;
+        --from) from=${2:?}; shift 2 ;;
+        --against) against=${2:?}; shift 2 ;;
+        -o) out=${2:?}; shift 2 ;;
+        --force) force=1; shift ;;
+        --) shift; passthru=("$@"); break ;;
+        -h|--help) usage; exit 0 ;;
+        -*) die "unknown option $1 (see util/npl-env --help)" ;;
+        *) [[ -z $name ]] || die "one NAME only (got '$name' and '$1')"; name=$1; shift ;;
+    esac
+done
+[[ $target == test || $target == prod ]] || die "--target must be test or prod"
+ROOT=$([[ $target == prod ]] && echo "$PROD_ROOT" || echo "$TEST_ROOT")
+
+# ---- names: npl-dev-YYYY.MM (develop month) or npl-YYYY[ab] (release)
+kind_of() {
+    if [[ $1 =~ ^npl-dev-20[0-9]{2}\.(0[1-9]|1[0-2])$ ]]; then echo npl-dev
+    elif [[ $1 =~ ^npl-20[0-9]{2}[ab]$ ]]; then echo npl
+    else die "'$1' is not an env name: use npl-dev-YYYY.MM (e.g. npl-dev-2026.12) or npl-YYYY[ab] (e.g. npl-2027a)"; fi
+}
+spec_dir() { echo "envs/$(kind_of "$1")/$1"; }
+need_name() { [[ -n $name ]] || die "$cmd needs an env name, e.g. util/npl-env $cmd npl-dev-2026.12"; KIND=$(kind_of "$name"); SPEC=$(spec_dir "$name"); }
+# newest spec dir of the same kind that sorts before NAME
+previous() {
+    local k; k=$(kind_of "$1")
+    { (cd "$REPO" && ls -d envs/"$k"/*/ 2>/dev/null || true) | xargs -rn1 basename; echo "$1"; } | sort -uV \
+        | awk -v me="$1" '$0 == me {print last; exit} {last = $0}'
+}
+
+banner() {
+    rule
+    if [[ $target == prod ]]; then
+        say "TARGET: PRODUCTION  $PROD_ROOT  (users see this)"
+    else
+        say "TARGET: TEST        $TEST_ROOT  (your space; users don't see it)"
+    fi
+    rule
+}
+check_writable() {
+    [[ -w $1 ]] || die "you can't write to $1 (production changes are made as csgteam)"
+}
+# show a command, run it only when allowed
+plan_or_run() {   # plan_or_run ALLOWED FLAG-NAME CMD...
+    local allowed=$1 flag=$2; shift 2
+    say "Command:"; say "  $*"; echo          # args never contain spaces, so this is copy-pasteable
+    if (( allowed )); then "$@"; else say "Not done. Add $flag to run it."; fi
+}
+
+# latest build_env.pbs log that built PREFIX: prints "passed", "FAILED", "running" or "-"
+build_result() {
+    local prefix=$1 dir log="" f
+    for dir in "$SCRATCH_ROOT/builds" "$SCRATCH_ROOT/prod/builds"; do
+        [[ -d $dir ]] || continue
+        # newest log whose "Creating PREFIX from" or "Prefix: PREFIX" names exactly this prefix
+        for f in $(ls -t "$dir"/*.OU 2>/dev/null || true); do
+            if awk -v p="$prefix" '($1 == "===" && $(NF-2) == p) || $NF == p {found = 1} END {exit !found}' "$f"; then
+                log=$f; break 2
+            fi
+        done
+    done
+    [[ -z $log ]] && { echo "-"; return; }
+    if grep -q "FAILED\|DIFFERS" "$log"; then echo "FAILED"
+    elif ! grep -q "Done\." "$log"; then
+        # build_env.pbs allows 3 h: a log older than that with no "Done." was killed
+        [[ -n $(find "$log" -mmin +200 2>/dev/null) ]] && echo "stopped" || echo "running"
+    elif grep -q "^- MPI builds: ok" "$log" && grep -q "^- Tests (smoke + single-node MPI): ok" "$log"; then echo "passed"
+    else echo "FAILED"; fi
+}
+env_state() {   # installed / partial / -
+    local p=$1
+    [[ -d $p ]] || { echo "-"; return; }
+    [[ -x $p/bin/python && -f $p/conda-meta/history ]] && echo "installed" || echo "partial"
+}
+
+# a rebuild of a month that already has a lock leaves the new lock in the build dir: say so
+stale_lock_note() {
+    local built=$SCRATCH_ROOT/builds/$name/versions.yml
+    [[ $KIND == npl-dev ]] || return 0    # a release's committed lock is the authority
+    if [[ -f $built && $built -nt $SPEC/versions.yml ]] \
+       && ! diff -q <(grep -vE '^(name|prefix):' "$built") <(grep -vE '^(name|prefix):' "$SPEC/versions.yml") >/dev/null; then
+        >&2 echo "Warning: $built is newer than $SPEC/versions.yml and differs. If that rebuild is the one to keep:"
+        >&2 echo "  cp $built $SPEC/versions.yml"
+    fi
+}
+
+# ---- commands
+cmd_status() {
+    cd "$REPO"
+    local fmt='%-17s %-5s %-10s | %-10s %-8s | %-10s\n'
+    printf "$fmt" "env" "spec" "lock" "test env" "build" "prod env"
+    printf "$fmt" "---" "----" "----" "--------" "-----" "--------"
+    local all n lock
+    all=$( { ls -d envs/npl-dev/*/ envs/npl/npl-20*/ 2>/dev/null || true
+             ls -d "$TEST_ROOT"/npl-* "$PROD_ROOT"/npl-* 2>/dev/null || true
+           } | xargs -rn1 basename | { grep -E '^npl-(dev-20[0-9]{2}\.(0[1-9]|1[0-2])|20[0-9]{2}[ab])$' || true; } | sort -uV)
+    # every develop month, and the newest 3 releases
+    all=$( (grep '^npl-dev-' <<<"$all" || true); (grep -v '^npl-dev-' <<<"$all" | tail -3 || true) )
+    for n in $all; do
+        [[ -L $PROD_ROOT/$n ]] && continue
+        lock="-"
+        if [[ -f $(spec_dir "$n" 2>/dev/null)/versions.yml ]]; then
+            git ls-files --error-unmatch "$(spec_dir "$n")/versions.yml" >/dev/null 2>&1 && lock=committed || lock=new
+        fi
+        printf "$fmt" "$n" \
+            "$([[ -d $(spec_dir "$n") ]] && echo yes || echo -)" "$lock" \
+            "$(env_state "$TEST_ROOT/$n")" "$(build_result "$TEST_ROOT/$n")" \
+            "$( [[ -d $PROD_ROOT/$n ]] && env_state "$PROD_ROOT/$n" || { [[ -d $(dirname "$RELEASE_DEFAULT")/$n ]] && echo "installed (old root)" || echo -; } )"
+    done
+    echo
+    say "npl-dev (prod):  $(readlink "$PROD_ROOT/npl-dev" 2>/dev/null || echo 'not set')"
+    say "npl-dev (test):  $(readlink "$TEST_ROOT/npl-dev" 2>/dev/null || echo 'not set')"
+    say "npl (default):   $(readlink "$RELEASE_DEFAULT" 2>/dev/null || echo 'not set')"
+    say "Your jobs:"
+    qstat -u "$USER" 2>/dev/null | awk 'NR > 5 && ($4 ~ /npl-/) {printf "  %s %s %s\n", $1, $4, $10}' | grep . || say "  none"
+    say "(develop months and the newest 3 releases; build = the latest build log in $SCRATCH_ROOT/builds)"
+}
+
+cmd_new() {
+    need_name; cd "$REPO"
+    local src=${from:-$(previous "$name")}
+    [[ -n $src ]] || die "no earlier $KIND spec dir to copy; use --from NAME"
+    local srcdir; srcdir=$(spec_dir "$src")
+    [[ -f $srcdir/environment.yml && -f $srcdir/env_vars ]] || die "$srcdir needs environment.yml and env_vars"
+    [[ -e $SPEC ]] && die "$SPEC already exists; edit it, or remove it yourself to start over"
+    say "New spec dir $SPEC, copied from $srcdir:"
+    say "  environment.yml   name: $name (prefix: line dropped)"
+    say "  env_vars          as is"
+    say "  versions.yml      not copied (the build writes a new one)"
+    echo
+    local rel; rel=$( (ls -d envs/npl/npl-20[0-9][0-9][ab] 2>/dev/null || true) | sort -V | tail -1)
+    if [[ -n $rel && $rel != "$srcdir" ]]; then
+        local missing
+        missing=$(comm -13 <(sed -n 's/^  - \([A-Za-z0-9_.-]*\).*/\1/p' "$srcdir/environment.yml" | sort -u) \
+                           <(sed -n 's/^  - \([A-Za-z0-9_.-]*\).*/\1/p' "$rel/environment.yml" | sort -u) | grep -vx 'conda-forge' || true)
+        if [[ -n $missing ]]; then
+            say "Requested in $rel but not in the copy (add any that belong):"; say "$missing" | sed 's/^/  - /'
+        else
+            say "Every package requested in $rel is in the copy."
+        fi
+        echo
+    fi
+    if (( ! yes )); then say "Not done. Add --yes to create it."; return; fi
+    mkdir -p "$SPEC"
+    sed -e "s/^name: .*/name: $name/" -e '/^prefix:/d' "$srcdir/environment.yml" > "$SPEC/environment.yml"
+    cp "$srcdir/env_vars" "$SPEC/env_vars"
+    say "Created $SPEC. Next: edit $SPEC/environment.yml and env_vars, then: util/npl-env build $name"
+    [[ $(git branch --show-current) == "$name" ]] || say "Tip: work on its own branch: git switch -c $name origin/main"
+}
+
+cmd_build() {
+    need_name; cd "$REPO"; banner
+    [[ -f $SPEC/environment.yml && -f $SPEC/env_vars ]] || die "$SPEC needs environment.yml and env_vars (util/npl-env new $name)"
+    local prefix=$ROOT/$name logs vars
+    [[ -e $prefix ]] && die "$prefix already exists (remove it yourself, after checking nothing uses it)"
+    if [[ $target == prod ]]; then
+        check_writable "$PROD_ROOT"
+        git ls-files --error-unmatch "$SPEC/versions.yml" >/dev/null 2>&1 \
+            || die "$SPEC/versions.yml is not committed: production installs only a tested, committed lock"
+        [[ -z $(git status --porcelain -- "$SPEC") ]] || die "$SPEC has uncommitted changes: production installs only what is committed"
+        logs=$SCRATCH_ROOT/prod/builds
+        vars="SPEC=$SPEC,FROM=lock,PREFIX=$prefix,OUTROOT=$SCRATCH_ROOT/prod"
+        say "Install $name into $prefix exactly as locked in $SPEC/versions.yml, then quick tests."
+    else
+        logs=$SCRATCH_ROOT/builds
+        vars="SPEC=$SPEC,PREFIX=$prefix"
+        say "Solve $SPEC/environment.yml into $prefix, then quick tests."
+        [[ -f $SPEC/versions.yml ]] && say "Note: $SPEC/versions.yml exists, so the new lock stays in $logs/$name/ (copy it by hand if wanted)." \
+                                    || say "The new lock is written to $SPEC/versions.yml."
+    fi
+    say "Job log: $logs/<job id>.OU   (util/npl-env status shows the result)"
+    echo
+    (( submit )) && mkdir -p "$logs" "$ROOT"
+    plan_or_run "$submit" --submit qsub -A "$ACCOUNT" -v "$vars" -o "$logs/" util/build_env.pbs
+}
+
+cmd_test() {
+    need_name; cd "$REPO"; banner
+    local cand=$ROOT/$name ctrl
+    [[ $(env_state "$cand") == installed ]] || die "$cand is not installed (util/npl-env build $name$([[ $target == prod ]] && echo ' --target prod'))"
+    if [[ $KIND == npl-dev ]]; then ctrl=$(readlink -f "$PROD_ROOT/npl-dev") || true
+    else ctrl=$(readlink -f "$RELEASE_DEFAULT") || true; fi
+    [[ -n $ctrl && -d $ctrl ]] || die "no current default to compare against"
+    local ctrl_spec; ctrl_spec=$(spec_dir "$(basename "$ctrl")")/environment.yml
+    [[ -f $ctrl_spec ]] || die "control spec $ctrl_spec not found"
+    say "Node tests: $name (candidate) vs $(basename "$ctrl") (control, the current default)."
+    echo
+    local args=(-A "$ACCOUNT" --control-spec "$ctrl_spec" --candidate-spec "$SPEC/environment.yml")
+    (( submit )) && args+=(--submit)
+    tests/jobs/submit_node_tests.sh "${args[@]}" ${passthru[@]+"${passthru[@]}"} "$ctrl" "$cand"
+}
+
+cmd_notes() {
+    need_name; cd "$REPO"
+    local base=${against:-$(previous "$name")}
+    # the first develop month has no earlier month: compare with the newest release
+    [[ -z $base && $KIND == npl-dev ]] && base=$( (ls -d envs/npl/npl-20[0-9][0-9][ab] 2>/dev/null || true) | sort -V | tail -1 | xargs -r basename)
+    [[ -n $base ]] || die "no earlier version to compare against; use --against NAME"
+    local bdir; bdir=$(spec_dir "$base")
+    for f in "$bdir/versions.yml" "$bdir/environment.yml" "$SPEC/versions.yml" "$SPEC/environment.yml"; do
+        [[ -f $f ]] || die "$f not found (build $name first)"
+    done
+    stale_lock_note
+    local run=(python3 -I util/diff_versions.py "$bdir/versions.yml" "$SPEC/versions.yml"
+               --label-old "$base" --label-new "$name"
+               --spec-old "$bdir/environment.yml" --spec-new "$SPEC/environment.yml")
+    if [[ -z $out ]]; then "${run[@]}"; return; fi
+    [[ -e $out && $force == 0 ]] && die "$out exists (add --force to overwrite)"
+    mkdir -p "$(dirname "$out")"
+    "${run[@]}" > "$out.tmp" && mv "$out.tmp" "$out" || { rm -f "$out.tmp"; die "notes failed; $out not written"; }
+    say "Wrote $out ($base -> $name)"
+}
+
+cmd_pr() {
+    need_name; cd "$REPO"
+    [[ -f $SPEC/versions.yml ]] || die "$SPEC has no versions.yml yet (util/npl-env build $name)"
+    stale_lock_note
+    local branch; branch=$(git branch --show-current)
+    local notes=$SCRATCH_ROOT/notes/$name.md
+    say "Pull request steps for $name (run them yourself):"
+    echo
+    [[ $branch == "$name" ]] || say "  git switch -c $name origin/main       # you are on '$branch'"
+    say "  git add $SPEC/environment.yml $SPEC/env_vars $SPEC/versions.yml"
+    say "  git commit -m \"$name\""
+    say "  git push -u origin $name"
+    say "  util/npl-env notes $name -o $notes"
+    echo
+    say "Then open the pull request and paste $notes as its description:"
+    say "  https://github.com/NCAR/ncar-conda/compare/main...$name"
+    if [[ $KIND == npl ]]; then
+        echo
+        say "After the merge (releases are tagged):"
+        say "  git switch main && git pull"
+        say "  git tag -a $name -m \"$name\" && git push origin $name"
+    fi
+}
+
+cmd_promote() {
+    need_name; banner
+    # develop months move npl-dev (beside the env); releases move npl, which lives in the legacy root
+    # (/glade/u/apps/opt/conda/envs/npl), so in prod it points at the env by its full path
+    local prefix=$ROOT/$name lname=npl-dev linkdir=$ROOT dest=$name
+    if [[ $KIND == npl ]]; then
+        lname=npl
+        [[ $target == prod ]] && { linkdir=$(dirname "$RELEASE_DEFAULT"); dest=$prefix; }
+    fi
+    local link=$linkdir/$lname
+    [[ $target == prod ]] && check_writable "$linkdir"
+    [[ $(env_state "$prefix") == installed && -f $prefix/etc/npl/env_vars ]] || die "$prefix is not installed (or has no etc/npl/env_vars)"
+    local result; result=$(build_result "$prefix")
+    [[ $result == passed ]] || die "the build log for $prefix says '$result', not 'passed' (util/npl-env status)"
+    [[ -e $link && ! -L $link ]] && die "$link exists and is not a link; fix it by hand"
+    [[ -e $link.new && ! -L $link.new ]] && die "$link.new exists and is not a link; fix it by hand"
+    local cur; cur=$(readlink "$link" 2>/dev/null || true)
+    say "$lname now:   ${cur:-not set}"
+    say "$lname after: $dest"
+    if [[ $target == prod ]]; then
+        if [[ $KIND == npl-dev ]]; then
+            say "Users' next 'conda activate npl-dev' and new 'NPL Dev' kernels get $name; running kernels keep their month."
+        else
+            say "Users' next 'conda activate npl' gets $name. Kernels are per release (README_MANUAL.md section 6)."
+        fi
+    fi
+    echo
+    local curname=${cur##*/}
+    [[ -n $curname && $(printf '%s\n' "$curname" "$name" | sort -V | tail -1) == "$curname" && $curname != "$name" ]] \
+        && say "Warning: $name is older than $curname: this moves $lname back."
+    local swap="cd $linkdir && ln -sfn $dest $lname.new && mv -T $lname.new $lname && ls -l $lname"
+    say "Command:"; say "  $swap"; echo
+    if (( yes )); then bash -c "$swap"; else say "Not done. Add --yes to run it."; fi
+}
+
+cmd_prune() {
+    banner
+    local cur; cur=$(readlink "$ROOT/npl-dev" 2>/dev/null || true)
+    local envs; envs=$( (ls -d "$ROOT"/npl-dev-20* 2>/dev/null || true) | xargs -rn1 basename | sort -V)
+    local old; old=$(echo "$envs" | head -n -"$KEEP" | grep -vx "${cur:-none}" || true)
+    say "Develop envs in $ROOT: $(echo $envs)"
+    say "Keeping the newest $KEEP$([[ -n $cur ]] && echo " and npl-dev's target ($cur)")."
+    if [[ -z $old ]]; then say "Nothing to remove."; return; fi
+    say "To remove (check no one still runs them; nothing is deleted for you):"
+    local n; for n in $old; do say "  rm -rf $ROOT/$n"; done
+}
+
+case $cmd in
+    status|new|build|test|notes|pr|promote|prune) "cmd_$cmd" ;;
+    *) die "unknown command '$cmd' (see util/npl-env --help)" ;;
+esac
