@@ -16,16 +16,15 @@
 #     prune                      list develop envs beyond the newest 3 and print the rm commands
 #
 #   Options:
-#     --target test|prod  test (default): your space, /glade/work/$USER/npl-env-test (NPL_TEST_ROOT changes it)
-#                         prod: /glade/u/apps/opt/miniforge/envs, what users see (needs write access)
-#     --submit            build/test: submit the jobs (default: print the plan)
-#     --yes               new/promote: make the change (default: print the plan)
-#     --from NAME         new: copy from this env's spec dir instead of the previous one
-#     --against NAME      notes: compare against this env instead of the previous one
+#     --target test|prod  test (default): user space, /glade/work/$USER/npl-env-test (NPL_TEST_ROOT changes it)
+#                         prod: /glade/u/apps/opt/miniforge/envs, need to be csgteam
+#     --submit            build/test: submit the jobs
+#     --yes               new/promote: make the change 
+#     --from NAME         new: copy env from NAME (another npl env) instead of the default previous one
+#     --against NAME      notes: compare against NAME env instead of the previous one
 #     -o FILE             notes: write to FILE (--force overwrites an existing file)
 #     -- ARGS             test: pass ARGS to submit_node_tests.sh (e.g. -- --hw cpu --scope single)
 #   NPL_ACCOUNT sets the PBS project (default SCSG0001).
-#   Never commits, pushes, tags or deletes anything: those commands are printed for you to run.
 
 set -euo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
