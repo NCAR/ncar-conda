@@ -44,17 +44,29 @@ csgteam), and their output starts with a TARGET banner. `status`, `new`, `notes`
 
 A new month, e.g. `npl-dev-2027.01`:
 ```bash
-util/npl-env status                                   # what exists where: specs, envs, the npl-dev link, jobs
-git switch -c npl-dev-2027.01 origin/main
+
+# ---------------- SETUP ------------------ #
+util/npl-env status                                   # shows specs, envs, the npl-dev link
+git switch -c npl-dev-2027.01 origin/main             # make new env branch
+
 util/npl-env new npl-dev-2027.01 --yes                # copies last month's environment.yml and env_vars
-#   edit envs/npl-dev/npl-dev-2027.01/{environment.yml,env_vars} if needed
+
+# make changes to npl-dev-2027.01 environment.yml or env_vars if needed
+
+# ---------------- BUILD ------------------ #
 util/npl-env build npl-dev-2027.01 --submit           # solve, build, quick tests (batch job); writes versions.yml
 util/npl-env status                                   # build: passed / FAILED / running
+
+# ---------------- TEST ------------------- #
 util/npl-env test npl-dev-2027.01 --submit            # full node tests against the current npl-dev
 util/npl-env pr npl-dev-2027.01                       # prints the commit, push and release-notes steps
+
+# -------------- PUBLISH ------------------ #
 # after the pull request is merged, as csgteam:
 util/npl-env build npl-dev-2027.01 --target prod --submit     # installs the committed lock
 util/npl-env promote npl-dev-2027.01 --target prod --yes      # moves the npl-dev link (and so the NPL Dev kernel)
+
+# -------------- CLEANUP ------------------ #
 util/npl-env prune --target prod                              # lists envs beyond the newest 3 to remove
 ```
 - `new` lists any package requested in the newest release but missing from the copy, so packages CSG added to
