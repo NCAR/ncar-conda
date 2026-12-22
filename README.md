@@ -20,7 +20,7 @@ There are two kinds of NPL releases that CSG maintains: the bi-annual production
 | `util/install_env_vars` | installs `env_vars` and its activate/deactivate scripts into an env |
 | `util/diff_versions.py` | markdown diff of two `versions.yml` files; with `--spec-old/--spec-new`, release notes for users: requested packages in four tables (added, major, minor, removed) |
 | `tests/` | the test suite (see [tests/README.md](tests/README.md)) |
-| `README_MANUAL.md` | the same steps by hand, plus the release-only ones (release kernel, in-place installs) |
+| `README_MANUAL.md` | the same steps by hand, plus the release kernel |
 
 ## Setup
 
@@ -38,7 +38,7 @@ Build and test output goes to `/glade/derecho/scratch/$USER/npl-scratch` by defa
 commands for you. `util/npl-env --help` lists every option. [README_MANUAL.md](README_MANUAL.md) has the
 commands it runs, for doing any step by hand.
 
-`build`, `test`, `promote` and `prune` take `--target test` (the default: your own space,
+`build`, `test`, `promote`, `prune` and `add` take `--target test` (the default: your own space,
 `/glade/work/$USER/npl-env-test`) or `--target prod` (`/glade/u/apps/opt/miniforge/envs`, what users see; run as
 csgteam), and their output starts with a TARGET banner. `status`, `new`, `notes` and `pr` don't depend on the target. Try a month in test first; prod then installs the lock you committed.
 
@@ -89,8 +89,21 @@ its full path:
 ```bash
 util/npl-env promote npl-2027a --target prod --yes    # npl -> /glade/u/apps/opt/miniforge/envs/npl-2027a
 ```
-When to make a release the default is CSG's decision. The kernel and in-place package additions are manual:
-see [README_MANUAL.md](README_MANUAL.md) sections 6 and 7. Releases before npl-2026b have no `env_vars`, so `new --from` needs a newer one.
+When to make a release the default is CSG's decision. The kernel is still manual: see
+[README_MANUAL.md](README_MANUAL.md) section 6.
+
+### Adding packages
+
+Between releases, packages are added to the released env in place, and its two YAMLs are updated to match:
+```bash
+util/npl-env add npl-2026b xclim 'pint-xarray>=0.4' --target prod          # prints the plan
+util/npl-env add npl-2026b xclim 'pint-xarray>=0.4' --target prod --yes    # does it (as csgteam)
+```
+Like the other commands, `add` defaults to `--target test`, which uses `$NPL_TEST_ROOT/npl-2026b`, or
+`/glade/work/$USER/npl-env-test/npl-2026b` when the variable isn't set. Production needs `--target prod`.
+Quote any spec that has `>`, `<` or `=`.
+It runs one batch job that solves first and refuses if any package already in the env would change (`--force`
+allows it). Then it installs, adds the packages to `environment.yml`, re-exports `versions.yml`, and prints the commit and PR steps. The next npl-dev month picks them up, because `new` lists release packages missing from the copy. Releases before npl-2026b have no `env_vars`, so `new --from` needs a newer one.
 
 ## Testing
 

@@ -14,16 +14,19 @@
 #     pr      NAME               print the git and pull request steps
 #     promote NAME               point npl-dev (develop month) or npl (release) at NAME
 #     prune                      list develop envs beyond the newest 3 and print the rm commands
+#     add     NAME PKG...        install packages into an existing env, then add them to its environment.yml ("quote>=specs")
+#                                and re-export its versions.yml (one batch job; refuses if installed packages change)
 #
 #   Options:
 #     --target test|prod  test (default): user space, /glade/work/$USER/npl-env-test (NPL_TEST_ROOT changes it)
 #                         prod: /glade/u/apps/opt/miniforge/envs, need to be csgteam
 #     --submit            build/test: submit the jobs
-#     --yes               new/promote: make the change 
+#     --yes               new/promote/add: make the change 
 #     --from NAME         new: copy env from NAME (another npl env) instead of the default previous one
 #     --against NAME      notes: compare against NAME env instead of the previous one
 #     -o FILE             notes: write to FILE (--force overwrites an existing file)
 #     -- ARGS             test: pass ARGS to submit_node_tests.sh (e.g. -- --hw cpu --scope single)
+#                         (util/npl-env test --help lists them)
 #   NPL_ACCOUNT sets the PBS project (default SCSG0001).
 
 set -euo pipefail
@@ -39,11 +42,36 @@ die()  { >&2 echo "Error: $*"; exit 1; }
 say()  { echo "$*"; }
 rule() { echo "------------------------------------------------------------------------"; }
 usage() { awk 'NR > 2 && /^#/ {sub(/^# ?/, ""); print; next} NR > 2 {exit}' "$0"; }
+test_help() {    # options are read from submit_node_tests.sh, so they stay in step with it
+    cat <<'EOF2'
+Usage: util/npl-env test NAME [--target test|prod] [--submit] [-- SUBMIT_NODE_TESTS_OPTIONS]
+
+  Full node tests: NAME (candidate) vs the current default (control), on every node type, through
+  tests/jobs/submit_node_tests.sh. Prints the plan; --submit submits the jobs.
+    control:   develop month: the env the production npl-dev link points to
+               release:       the env the npl default link points to
+    candidate: NAME in the --target root (test: /glade/work/$USER/npl-env-test, prod: /glade/u/apps/opt/miniforge/envs)
+  npl-env sets -A, --control-spec, --candidate-spec, --submit and both prefixes itself.
+
+Options after -- go to submit_node_tests.sh ($OUTROOT is /glade/derecho/scratch/$USER/npl-scratch):
+EOF2
+    "$REPO/tests/jobs/submit_node_tests.sh" --help \
+        | awk '/^#     --/ {keep = ($2 !~ /^--(candidate-spec|control-spec|submit)$/)}
+               /^#     (--| )/ && keep {sub(/^#   /, ""); print}
+               /^#   (OUTROOT|Results|rebuild)/ {sub(/^#   /, "  "); print}'
+    cat <<'EOF2'
+
+Examples:
+  util/npl-env test npl-dev-2027.01                             # plan: all 6 node types, full scope
+  util/npl-env test npl-dev-2027.01 --submit -- --hw cpu        # CPU node types only
+  util/npl-env test npl-dev-2027.01 --submit -- --scope multi   # only the MPI tests, on 2 nodes per node type
+EOF2
+}
 
 # ---- arguments
 cmd=${1:-}; [[ -z $cmd || $cmd == -h || $cmd == --help ]] && { usage; exit 0; }
 shift
-name="" target=test submit=0 yes=0 from="" against="" out="" force=0 passthru=()
+name="" target=test submit=0 yes=0 from="" against="" out="" force=0 passthru=() pkgs=()
 while [[ $# -gt 0 ]]; do
     case $1 in
         --target) target=${2:?--target needs test or prod}; shift 2 ;;
@@ -54,9 +82,12 @@ while [[ $# -gt 0 ]]; do
         -o) out=${2:?}; shift 2 ;;
         --force) force=1; shift ;;
         --) shift; passthru=("$@"); break ;;
-        -h|--help) usage; exit 0 ;;
+        -h|--help) if [[ $cmd == test ]]; then test_help; else usage; fi; exit 0 ;;
         -*) die "unknown option $1 (see util/npl-env --help)" ;;
-        *) [[ -z $name ]] || die "one NAME only (got '$name' and '$1')"; name=$1; shift ;;
+        *) if [[ -z $name ]]; then name=$1
+           elif [[ $cmd == add ]]; then pkgs+=("$1")
+           else die "one NAME only (got '$name' and '$1')"; fi
+           shift ;;
     esac
 done
 [[ $target == test || $target == prod ]] || die "--target must be test or prod"
@@ -189,12 +220,15 @@ cmd_new() {
         fi
         echo
     fi
-    if (( ! yes )); then say "Not done. Add --yes to create it."; return; fi
+    if (( ! yes )); then
+        say "Not done. Add --yes to create it."
+        [[ $(git branch --show-current) == "$name" ]] || say "Tip: work on its own branch: git switch -c $name origin/main"
+        return 0
+    fi
     mkdir -p "$SPEC"
     sed -e "s/^name: .*/name: $name/" -e '/^prefix:/d' "$srcdir/environment.yml" > "$SPEC/environment.yml"
     cp "$srcdir/env_vars" "$SPEC/env_vars"
     say "Created $SPEC. Next: edit $SPEC/environment.yml and env_vars, then: util/npl-env build $name"
-    [[ $(git branch --show-current) == "$name" ]] || say "Tip: work on its own branch: git switch -c $name origin/main"
 }
 
 cmd_build() {
@@ -237,6 +271,87 @@ cmd_test() {
     local args=(-A "$ACCOUNT" --control-spec "$ctrl_spec" --candidate-spec "$SPEC/environment.yml")
     (( submit )) && args+=(--submit)
     tests/jobs/submit_node_tests.sh "${args[@]}" ${passthru[@]+"${passthru[@]}"} "$ctrl" "$cand"
+}
+
+# add packages to an installed env (users' requests between releases): install, then update both YAMLs
+cmd_add() {
+    need_name; banner
+    (( ${#pkgs[@]} )) || die "name the packages: util/npl-env add $name PKG [PKG...]"
+    local prefix=$ROOT/$name p base
+    [[ $(env_state "$prefix") == installed ]] || die "$prefix is not installed"
+    [[ -f $REPO/$SPEC/environment.yml ]] || die "$SPEC/environment.yml is missing"
+    [[ $target == prod ]] && check_writable "$prefix"
+    for p in "${pkgs[@]}"; do
+        [[ $p =~ ^[A-Za-z0-9_.-]+([=\<\>!~].*)?$ ]] || die "'$p' doesn't look like a package spec (quote specs with >, <, =)"
+        base=${p%%[=<>! ]*}
+        grep -qE "^ *- ${base}([=<>! ]|$)" "$REPO/$SPEC/environment.yml" && die "$base is already requested in $SPEC/environment.yml"
+    done
+    local work=$SCRATCH_ROOT/add/$name-$(date +%Y%m%d-%H%M%S)
+    say "Installs into: $prefix"
+    say "Packages:      ${pkgs[*]}"
+    say "Then:          adds them to $SPEC/environment.yml and re-exports $SPEC/versions.yml"
+    say "Batch job:     qcmd -A $ACCOUNT (solve --dry-run, check, install, export); files in $work"
+    (( force )) && say "--force:       installs even if packages already in the env would change"
+    echo
+    if (( ! yes )); then say "Not done. Add --yes to run it."; return 0; fi
+    mkdir -p "$work"
+    {
+        echo '#!/bin/bash'
+        echo 'set -euo pipefail'
+        echo 'module -q purge; module -q load conda'
+        printf 'args=(-p %q --override-channels -c conda-forge' "$prefix"; printf ' %q' "${pkgs[@]}"; echo ')'
+        echo "conda install \"\${args[@]}\" --dry-run --json > $work/dry-run.json || { echo 'solve failed: see $work/dry-run.json'; exit 2; }"
+        # what the solve would do: new packages are fine, any change to an installed one is not (unless --force)
+        cat <<PYEOF
+python3 -I - $work/dry-run.json $force <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); force = sys.argv[2] == "1"
+a = d.get("actions", {})
+link = sorted(f"{x['name']}={x['version']}={x['build_string']}" for x in a.get("LINK", []))
+open(sys.argv[1].replace("dry-run.json", "link.txt"), "w").write("".join(l + "\n" for l in link))
+unlink = sorted(f"{x['name']}={x['version']}={x['build_string']}" for x in a.get("UNLINK", []))
+print("New or replaced:", *link, sep="\n  ") if link else print("Nothing to install.")
+if unlink:
+    print("Would REMOVE or REPLACE (already installed):", *unlink, sep="\n  ")
+    sys.exit(0 if force else 3)
+sys.exit(0 if link else 4)
+PY
+PYEOF
+        echo "conda install -p $(printf %q "$prefix") --override-channels -c conda-forge -y --file $work/link.txt   # exactly the checked plan"
+        echo "conda env export -p $(printf %q "$prefix") > $work/versions.yml"
+        echo "echo ADD-OK"
+    } > "$work/add.sh"
+    say "Submitting (waits for the job) ..."
+    local out rc=0
+    out=$(qcmd -A "$ACCOUNT" -l walltime=00:45:00 --mem 16GB -- bash "$work/add.sh" 2>&1) || rc=$?
+    echo "$out" | tee "$work/job.log" | grep -vE '^(Waiting|Job ID|Submitting)' || true
+    # ADD-OK is printed only after install and export both succeeded
+    if ! grep -q '^ADD-OK' <<< "$out"; then
+        grep -q '^Would REMOVE' <<< "$out" && ! (( force )) \
+            && die "installed packages would change; nothing was installed. If that's intended, rerun with --force"
+        grep -q '^Nothing to install' <<< "$out" && die "nothing to install: the packages are already in the env. If an earlier add installed them but didn't finish, update the YAMLs by hand (README_MANUAL.md section 7)"
+        grep -q 'Executing transaction\|Preparing transaction' "$work/job.log" \
+            && die "the job failed after the install started, so the env may have changed but $SPEC was not updated. See $work/job.log and README_MANUAL.md section 7"
+        die "the job failed (qcmd exit $rc) before installing; nothing changed. See $work/job.log"
+    fi
+    # spec: append after the last dependency line; lock: the export, named like the spec
+    awk -v add="$(printf '%s\n' "${pkgs[@]}")" '
+        {lines[NR] = $0} /^dependencies:/ {d = 1; next} d && /^  - pip:/ {d = 0} d && /^  - / {last = NR} d && !/^  - / && !/^ *$/ {d = 0}
+        END {n = split(add, a, "\n"); for (i = 1; i <= NR; i++) {print lines[i]; if (i == last) for (j = 1; j <= n; j++) if (a[j] != "") print "  - " a[j]}}' \
+        "$REPO/$SPEC/environment.yml" > "$work/environment.yml"
+    cmp -s "$work/environment.yml" "$REPO/$SPEC/environment.yml" \
+        && die "no dependencies: list found in $SPEC/environment.yml; the env was changed, add the packages by hand"
+    sed -i "s/^name: .*/name: $name/" "$work/versions.yml"
+    say "Lock changes (anything beyond the new packages was already in the env before this add):"
+    python3 -I "$REPO/util/diff_versions.py" "$REPO/$SPEC/versions.yml" "$work/versions.yml" | sed -n '1,25p' || true
+    cp "$work/environment.yml" "$REPO/$SPEC/environment.yml" && cp "$work/versions.yml" "$REPO/$SPEC/versions.yml"
+    echo
+    say "Installed. Updated $SPEC/environment.yml and $SPEC/versions.yml (review: git -C $REPO diff --stat)."
+    say "Quick check:  NPL_SPEC=$SPEC/environment.yml tests/harness/run.sh $prefix -m smoke"
+    say "Then commit on a branch off main and open a PR (cite the ticket), e.g.:"
+    say "  git switch -c add-${pkgs[0]%%[=<>! ]*}-$name origin/main && git add $SPEC && git commit -m \"$name: add ${pkgs[*]}\""
+    [[ $KIND == npl ]] && say "Next npl-dev month: util/npl-env new lists these as missing from the copy, so add them there."
+    return 0
 }
 
 cmd_notes() {
@@ -332,6 +447,6 @@ cmd_prune() {
 }
 
 case $cmd in
-    status|new|build|test|notes|pr|promote|prune) "cmd_$cmd" ;;
+    status|new|build|test|notes|pr|promote|prune|add) "cmd_$cmd" ;;
     *) die "unknown command '$cmd' (see util/npl-env --help)" ;;
 esac

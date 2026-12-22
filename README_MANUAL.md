@@ -4,8 +4,7 @@
 for when you want to skip the wrapper, do something it doesn't cover, or see how the pieces fit.
 Run everything from the repo root, after the Setup steps in README.md.
 
-`util/npl-env` doesn't yet cover two release-only steps: the Jupyter kernel for a new release, and in-place
-package additions. Those are only here.
+`util/npl-env` doesn't yet cover one release-only step, the Jupyter kernel for a new release. That's only here.
 
 ## 1. Write the spec
 
@@ -125,14 +124,18 @@ ls -l npl-dev
 
 ## 7. Add packages to an existing NPL (csgteam)
 
-Packages users ask for later are installed into the released env in place, then its YAMLs are re-exported:
+`util/npl-env add npl-2026b <pkg> [<pkg>...] --target prod --yes` does this. By hand, in a batch job:
 ```bash
-conda install -p /glade/u/apps/opt/miniforge/envs/npl-2026a --override-channels -c conda-forge <package>
-util/refresh_yaml     # interactive; on main, in sync with origin; no channels: in ~/.condarc
+p=/glade/u/apps/opt/miniforge/envs/npl-2026b
+conda install -p $p --override-channels -c conda-forge --dry-run <pkg>    # check nothing installed changes
+conda install -p $p --override-channels -c conda-forge -y <pkg>
+conda env export -p $p | sed 's/^name: .*/name: npl-2026b/' > envs/npl/npl-2026b/versions.yml
 ```
-`refresh_yaml` checks each deployed env against its YAMLs and, when you confirm, rewrites both
-`environment.yml` and `versions.yml` from the installed env (found by name under `/glade/u/apps/opt/miniforge/envs`;
-no need to activate it). It doesn't commit: review `git diff`, then commit both. It has no `-h`; any arguments are ignored.
+Then add the package to `envs/npl/npl-2026b/environment.yml` by hand, review `git diff`, and commit both files.
+
+Don't use `util/refresh_yaml` for this on an env that was installed from its lock, which is every env since
+npl-2026b. It writes `environment.yml` from conda's history, and a lock install records all ~780 packages as
+requested, so the ~100-line spec would become ~780 exact pins. It's still fine for `versions.yml`.
 
 ## 8. Remove old develop envs
 
