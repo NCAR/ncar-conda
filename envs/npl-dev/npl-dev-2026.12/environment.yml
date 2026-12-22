@@ -104,3 +104,5 @@ dependencies:
   - zarr
   - setuptools<81
   - pywavelets
+  - plotly
+  - dash

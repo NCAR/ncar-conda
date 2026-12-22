@@ -74,7 +74,7 @@ dependencies:
   - bzip2=1.0.8=hda65f42_10
   - c-ares=1.34.9=hebe6cf0_0
   - c-blosc2=3.6.1=hea3f660_0
-  - ca-certificates=2026.10.23=hbd8a1cb_0
+  - ca-certificates=2026.11.20=hbd8a1cb_0
   - cached-property=2.0.1=pyhcf101f3_0
   - cached_property=2.0.1=pyhcf101f3_0
   - cairo=1.18.6=h3c89d7e_0
@@ -82,7 +82,7 @@ dependencies:
   - cattrs=26.2.1=pyh5ded981_0
   - cdsapi=0.7.7=pyh5ded981_0
   - celluloid=0.2.0=pyhd8ed1ab_0
-  - certifi=2026.10.23=pyhd8ed1ab_3
+  - certifi=2026.11.20=pyhd8ed1ab_0
   - cf-units=3.3.1=np2hc8c11d4_2
   - cf-xarray=0.11.3=pyhd8ed1ab_0
   - cf_xarray=0.11.3=pyhd8ed1ab_0
@@ -112,6 +112,7 @@ dependencies:
   - cyclopts=5.4.2=pyh5ded981_0
   - cyrus-sasl=2.1.28=hac629b4_1
   - cytoolz=1.2.0=py313hd42f317_0
+  - dash=4.5.2=pyhd8ed1ab_0
   - dask=2026.8.0=pyhc364b38_0
   - dask-core=2026.8.0=pyhc364b38_0
   - dask-geopandas=0.5.0=pyhd8ed1ab_0
@@ -152,6 +153,7 @@ dependencies:
   - ffmpeg=9.0.2=gpl_heb0b1af_907
   - findlibs=0.1.5=pyhd8ed1ab_0
   - fiona=1.10.1=py313h103841e_8
+  - flask=3.1.3=pyhcf101f3_1
   - flexcache=0.3=pyh5ded981_2
   - flexparser=0.4=pyh5ded981_2
   - flox=0.11.2=pyhd8ed1ab_0
@@ -250,6 +252,7 @@ dependencies:
   - isort=9.0.2=pyhd8ed1ab_0
   - itables=2.9.1=pyh0398c0e_0
   - itsdangerous=2.2.0=pyhd8ed1ab_1
+  - janus=2.1.1=pyh5ded981_1
   - jasper=4.2.9=hd038ad9_2
   - jedi=0.20.1=pyh5ded981_0
   - jinja2=3.1.6=pyhcf101f3_1
@@ -479,6 +482,7 @@ dependencies:
   - nc-time-axis=1.4.1=pyhd8ed1ab_1
   - nco=5.4.2=h8c41e53_0
   - ncurses=6.6=hdb14827_1
+  - nest-asyncio=1.6.0=pyhd8ed1ab_1
   - nest-asyncio2=1.7.4=pyh5ded981_0
   - netcdf-fortran=4.6.4=mpi_mpich_ha376d7b_2
   - netcdf4=1.7.4=mpi_mpich_py311hdbef27a_10
@@ -526,6 +530,7 @@ dependencies:
   - pip=26.2.2=pyh145f28c_2
   - pixman=0.46.4=h54a6638_3
   - platformdirs=4.14.5=pyh5ded981_0
+  - plotly=7.2.0=pyhd8ed1ab_0
   - ply=3.11=pyhd8ed1ab_3
   - polars=1.32.3=default_h3512890_0
   - polars-default=1.32.3=py39hf521cc8_0
@@ -727,6 +732,7 @@ dependencies:
   - webob=1.8.11=pyhd8ed1ab_0
   - websocket-client=1.9.2=pyh5ded981_1
   - websockets=17.4=py313h7f1de9a_0
+  - werkzeug=3.1.9=pyh5ded981_0
   - widgetsnbextension=4.0.16=pyhd8ed1ab_0
   - wrapt=2.5.2=py313hd42f317_0
   - wrf-python=1.4.2=np2py313h18b03f2_3
@@ -782,4 +788,4 @@ dependencies:
   - zlib=1.3.2=h25fd6f3_3
   - zlib-ng=2.3.3=hce19668_1
   - zstd=1.5.7=hb78ec9c_7
-prefix: /glade/work/bneuman/conda-envs/npl-2026b
+prefix: /glade/u/apps/opt/miniforge/envs/npl-2026b

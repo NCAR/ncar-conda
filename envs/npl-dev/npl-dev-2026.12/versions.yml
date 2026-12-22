@@ -1,4 +1,4 @@
-name: /glade/work/csgteam/npl-env-test/npl-dev-2026.12
+name: npl-dev-2026.12
 channels:
   - conda-forge
 dependencies:
@@ -110,6 +110,7 @@ dependencies:
   - cyclopts=5.7.6=pyh5ded981_0
   - cyrus-sasl=2.1.28=h33492a9_2
   - cytoolz=1.2.0=py313hd42f317_0
+  - dash=4.5.2=pyhd8ed1ab_0
   - dask=2026.11.0=pyhc364b38_0
   - dask-core=2026.11.0=pyhc364b38_0
   - dask-geopandas=0.5.0=pyhd8ed1ab_0
@@ -150,6 +151,7 @@ dependencies:
   - ffmpeg=9.1.0=gpl_h6aad29e_902
   - findlibs=0.1.5=pyhd8ed1ab_0
   - fiona=1.10.1=py313h103841e_8
+  - flask=3.1.3=pyhcf101f3_1
   - flexcache=0.3=pyh5ded981_2
   - flexparser=0.4=pyh5ded981_2
   - flox=0.11.2=pyhd8ed1ab_0
@@ -245,6 +247,7 @@ dependencies:
   - isort=9.0.2=pyhd8ed1ab_0
   - itables=2.9.2=pyh0398c0e_0
   - itsdangerous=2.2.0=pyhd8ed1ab_1
+  - janus=2.1.1=pyh5ded981_1
   - jasper=4.2.9=hd038ad9_2
   - jedi=0.20.2=pyh5ded981_0
   - jinja2=3.1.6=pyhcf101f3_1
@@ -470,6 +473,7 @@ dependencies:
   - nc-time-axis=1.4.1=pyhd8ed1ab_1
   - nco=5.4.2=h8aaca09_1
   - ncurses=6.6=hdb14827_1
+  - nest-asyncio=1.6.0=pyhd8ed1ab_1
   - nest-asyncio2=1.7.4=pyh5ded981_0
   - netcdf-fortran=4.6.4=mpi_mpich_h86e4f51_2
   - netcdf4=1.7.4=mpi_mpich_py311h4046f18_10
@@ -517,6 +521,7 @@ dependencies:
   - pip=26.3.1=pyh145f28c_0
   - pixman=0.46.4=h54a6638_3
   - platformdirs=4.15.0=pyh5ded981_0
+  - plotly=7.2.0=pyhd8ed1ab_0
   - ply=3.11=pyhd8ed1ab_3
   - polars=1.32.3=default_h3512890_0
   - polars-default=1.32.3=py39hf521cc8_0
@@ -720,6 +725,7 @@ dependencies:
   - webob=1.8.11=pyhd8ed1ab_0
   - websocket-client=1.9.2=pyh5ded981_1
   - websockets=17.4=py313hd42f317_2
+  - werkzeug=3.1.9=pyh5ded981_0
   - widgetsnbextension=4.0.16=pyhd8ed1ab_0
   - wrapt=2.5.2=py313hd42f317_0
   - wrf-python=1.4.2=np2py313h18b03f2_3
@@ -774,4 +780,4 @@ dependencies:
   - zlib=1.3.2=hc0fcb76_4
   - zlib-ng=2.3.3=hce19668_1
   - zstd=1.6.0=h5c3369b_0
-prefix: /glade/work/csgteam/npl-env-test/npl-dev-2026.12
+prefix: /glade/u/apps/opt/miniforge/envs/npl-dev-2026.12
