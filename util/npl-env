@@ -307,12 +307,23 @@ python3 -I - $work/dry-run.json $force <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); force = sys.argv[2] == "1"
 a = d.get("actions", {})
-link = sorted(f"{x['name']}={x['version']}={x['build_string']}" for x in a.get("LINK", []))
-open(sys.argv[1].replace("dry-run.json", "link.txt"), "w").write("".join(l + "\n" for l in link))
-unlink = sorted(f"{x['name']}={x['version']}={x['build_string']}" for x in a.get("UNLINK", []))
-print("New or replaced:", *link, sep="\n  ") if link else print("Nothing to install.")
-if unlink:
-    print("Would REMOVE or REPLACE (already installed):", *unlink, sep="\n  ")
+spec = lambda x: f"{x['name']}={x['version']}={x['build_string']}"
+link = {x["name"]: spec(x) for x in a.get("LINK", [])}
+unlink = {x["name"]: spec(x) for x in a.get("UNLINK", [])}
+open(sys.argv[1].replace("dry-run.json", "link.txt"), "w").write("".join(link[n] + "\n" for n in sorted(link)))
+new = [(link[n], "new") for n in sorted(link) if n not in unlink]
+mod = [(link[n], "update (installed: " + unlink[n].split("=", 1)[1] + ")") if n in link else (unlink[n], "remove")
+       for n in sorted(unlink)]
+w = max([len("package")] + [len(p) for p, _ in new + mod]) + 6
+def table(title, rows):
+    print(title); print(f"  {'Package':<{w}}Action")
+    print("  +" + "-" * (w + max(len(act) for _, act in rows + [("", "Action")]) - 2) + "+")
+    for p, act in rows: print(f"  {p:<{w}}{act}")
+if new: table("New Packages", new)
+elif not link: print("Nothing to install.")
+if mod:
+    if new: print()
+    table("Modified Packages", mod)
     sys.exit(0 if force else 3)
 sys.exit(0 if link else 4)
 PY
@@ -327,7 +338,7 @@ PYEOF
     echo "$out" | tee "$work/job.log" | grep -vE '^(Waiting|Job ID|Submitting)' || true
     # ADD-OK is printed only after install and export both succeeded
     if ! grep -q '^ADD-OK' <<< "$out"; then
-        grep -q '^Would REMOVE' <<< "$out" && ! (( force )) \
+        grep -q '^Modified Packages' <<< "$out" && ! (( force )) \
             && die "installed packages would change; nothing was installed. If that's intended, rerun with --force"
         grep -q '^Nothing to install' <<< "$out" && die "nothing to install: the packages are already in the env. If an earlier add installed them but didn't finish, update the YAMLs by hand (README_MANUAL.md section 7)"
         grep -q 'Executing transaction\|Preparing transaction' "$work/job.log" \
